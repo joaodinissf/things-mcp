@@ -7,6 +7,10 @@ resolution-markers = [
     "python_full_version < '3.14'",
 ]
 
+[options]
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer-span = "P3D"
+
 [[package]]
 name = "aiofile"
 version = "3.14.0"
@@ -1392,12 +1396,12 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastmcp", specifier = ">=4.2.10,<5" },
-    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "fastmcp", specifier = "==4.2.10" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.24.0" },
     { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.14.0" },
-    { name = "things-py", specifier = ">=1.1.0" },
+    { name = "things-py", specifier = "==1.1.0" },
 ]
 provides-extras = ["test"]
 
