@@ -1,6 +1,10 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
+
+[options]
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer-span = "P3D"
 
 [[package]]
 name = "aiofile"
@@ -1243,20 +1247,23 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastmcp", specifier = ">=3.0.0,<4" },
-    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "fastmcp", specifier = "==3.4.0" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.24.0" },
     { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.14.0" },
-    { name = "things-py", specifier = ">=0.0.15" },
+    { name = "things-py", specifier = "==1.0.0" },
 ]
 provides-extras = ["test"]
 
 [[package]]
 name = "things-py"
-version = "1.0.1"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/8a/f7/7ca01abf3927ed680688e2ce4c608f0c252dc224134ca2b1f04940db0efd/things_py-1.0.1.tar.gz", hash = "sha256:6d760727e57c0cfb85f18a63b36459287573f7d7c0442874a76d4ef38b92089d", size = 30360, upload-time = "2026-02-28T22:23:41.197Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/d1/ac2d577cb7a4d25a96c0149729b198aa9d4f9505811b6ea2cb39d01fb281/things_py-1.0.0.tar.gz", hash = "sha256:ee8ce62374d23d9570a4bc418a9b4d42668e052e8378e58da24af14ce21d89f1", size = 30368, upload-time = "2026-02-10T06:58:38.916Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/31/3ac1f88d40a9f03d761e08be9c89f6419b41e8be7941c3909929445df246/things_py-1.0.0-py3-none-any.whl", hash = "sha256:9bc6ca020f49f3686ae9cd2a610ca8f008bd990c6d08b17b3eb80c2eb19dcf69", size = 29073, upload-time = "2026-02-10T06:58:37.302Z" },
+]
 
 [[package]]
 name = "typing-extensions"
