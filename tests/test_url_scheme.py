@@ -6,7 +6,7 @@ import urllib.parse
 from things_mcp.url_scheme import (
     execute_url, construct_url, add_todo, add_project, add_area, update_area,
     update_todo, update_project, show, search, format_when_with_reminder,
-    json_command, AuthTokenUnavailable,
+    json_command, AuthTokenUnavailable, ThingsURLError,
 )
 
 
@@ -43,10 +43,22 @@ class TestExecuteUrl:
         """A failure is reported, not retried, so an update is never applied twice."""
         mock_run.side_effect = subprocess.CalledProcessError(1, 'open')
 
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(ThingsURLError):
             execute_url("things:///add?title=Test")
 
         assert mock_run.call_count == 1
+
+    @patch('subprocess.run')
+    def test_execute_url_error_hides_url(self, mock_run):
+        """A failed dispatch must not echo the URL, which carries the auth-token."""
+        url = "things:///update?id=x&auth-token=secret-token"
+        mock_run.side_effect = subprocess.CalledProcessError(1, ['open', '-g', url], stderr=url)
+
+        with pytest.raises(ThingsURLError) as excinfo:
+            execute_url(url)
+
+        assert "secret-token" not in str(excinfo.value)
+        assert excinfo.value.__suppress_context__
 
 
 class TestAddArea:

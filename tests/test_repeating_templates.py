@@ -198,7 +198,7 @@ async def test_update_allows_completing_an_ordinary_todo(mocker, updates):
 async def test_bulk_update_sends_nothing_if_an_id_is_a_template(mocker, updates):
     mocker.patch('things.get', side_effect=lambda uid: {'uuid': uid, 'type': 'to-do'})
 
-    result = await bulk_update_todos(ids=["u1", "tpl"], completed=True)
+    result = await bulk_update_todos(ids=["u1", "tpl"], completed=True, confirm=True)
 
     assert result.startswith("Nothing was updated.\nID tpl is the template")
     updates.assert_not_called()

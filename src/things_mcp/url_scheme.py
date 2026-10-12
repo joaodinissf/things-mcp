@@ -28,12 +28,23 @@ def format_when_with_reminder(date: str, time: str) -> str:
     """
     return f"{date}@{time}"
 
+class ThingsURLError(RuntimeError):
+    """A Things URL could not be dispatched. The message never contains the URL,
+    because update URLs carry the auth-token."""
+
+
 def execute_url(url: str) -> None:
     """Execute a Things URL without bringing Things to the foreground."""
     # Pass the URL as an argv entry so no shell or AppleScript ever parses it.
     # Output is captured so nothing leaks onto stdout, which carries the MCP
     # protocol in stdio mode.
-    subprocess.run(['open', '-g', url], check=True, capture_output=True, text=True)
+    try:
+        subprocess.run(['open', '-g', url], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        # 'from None' hides the original exception, whose text includes the URL.
+        raise ThingsURLError(
+            f"Things did not accept the URL (open exited with {e.returncode})."
+        ) from None
 
 
 def _applescript_escape(s: str) -> str:
