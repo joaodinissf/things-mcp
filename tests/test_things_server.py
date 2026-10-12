@@ -10,6 +10,7 @@ from things_mcp.server import (
     bulk_update_todos, update_todo, update_project, get_anytime,
     add_todo, add_project, update_area, get_projects, get_areas, get_tags,
 )
+import things_mcp.server as server_module
 from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
 
 
@@ -620,6 +621,95 @@ async def test_bulk_update_todos_caps_ids(mocker):
 
     assert "at most 100" in result
     mock_exec.assert_not_called()
+
+
+# --- add_project with headings (fix 3) ----------------------------------------
+
+def _decode_json_command(url):
+    query = urllib.parse.urlparse(url).query
+    return json.loads(urllib.parse.parse_qs(query)['data'][0])
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_reads_back(mocker):
+    old = {'uuid': 'old', 'title': 'Plan'}
+    new = {'uuid': 'new', 'title': 'Plan'}
+    mocker.patch('things.projects', side_effect=[[old], [old, new]])
+    mocker.patch('things.tasks', return_value=[
+        {'uuid': 'h1', 'title': 'A'}, {'uuid': 'h2', 'title': 'B'}])
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A', 'B'], todos=['first'], area_id='area'))
+
+    assert result == {'status': 'created', 'project_uuid': 'new',
+                      'headings': [{'uuid': 'h1', 'title': 'A'}, {'uuid': 'h2', 'title': 'B'}],
+                      'missing_headings': []}
+    payload = _decode_json_command(mock_exec.call_args[0][0])
+    assert payload[0]['type'] == 'project'
+    assert payload[0]['attributes']['area-id'] == 'area'
+    assert [(i['type'], i['attributes']['title']) for i in payload[0]['attributes']['items']] == [
+        ('to-do', 'first'), ('heading', 'A'), ('heading', 'B')]
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_reports_missing(mocker):
+    mocker.patch.object(server_module, 'READ_BACK_TIMEOUT_S', 0.0)
+    mocker.patch('things.projects', side_effect=[[], [{'uuid': 'new', 'title': 'Plan'}]])
+    mocker.patch('things.tasks', return_value=[{'uuid': 'h1', 'title': 'A'}])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A', 'B']))
+
+    assert result['status'] == 'incomplete'
+    assert result['missing_headings'] == ['B']
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_names_skipped_tags(mocker):
+    mocker.patch('things.projects', side_effect=[[], [{'uuid': 'new', 'title': 'Plan'}]])
+    mocker.patch('things.tasks', return_value=[{'uuid': 'h1', 'title': 'A'}])
+    mocker.patch('things.tags', return_value=[{'title': 'home'}])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A'], tags=['home', 'nope']))
+
+    assert result['status'] == 'created'
+    assert result['note'].startswith("Tags not applied because they don't exist in Things: nope.")
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_unverified_when_not_found(mocker):
+    mocker.patch.object(server_module, 'READ_BACK_TIMEOUT_S', 0.0)
+    mocker.patch('things.projects', return_value=[])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A']))
+
+    assert result['status'] == 'unverified'
+    assert 'before retrying' in result['message']
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_counts_duplicate_titles(mocker):
+    mocker.patch.object(server_module, 'READ_BACK_TIMEOUT_S', 0.0)
+    mocker.patch('things.projects', side_effect=[[], [{'uuid': 'new', 'title': 'Plan'}]])
+    mocker.patch('things.tasks', return_value=[{'uuid': 'h1', 'title': 'Notes'}])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['Notes', 'Notes']))
+
+    assert result['status'] == 'incomplete'
+    assert result['missing_headings'] == ['Notes']
+
+
+@pytest.mark.asyncio
+async def test_add_project_without_headings_uses_add_project_url(mocker):
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await add_project(title='Plan', todos=['a'])
+
+    assert mock_exec.call_args[0][0].startswith('things:///add-project?')
+    assert result == 'Created new project: Plan'
 
 
 # --- pagination: limit / offset across read tools (#41) -----------------------
