@@ -50,3 +50,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
+
+[tool.uv]
+# Only resolve releases at least 3 days old.
+exclude-newer = "3 days"
