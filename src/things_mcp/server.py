@@ -379,9 +379,9 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
         return _error_result(err)
     # things.last(period, status='completed') filters on creationDate, not
     # stopDate — so tasks created before the window but completed inside it
-    # are invisible (which is most tasks in real use). Fetch all logged
-    # tasks and filter on stop_date in Python. The Logbook holds both
-    # completed and canceled tasks, so query both statuses.
+    # are invisible (which is most tasks in real use). Fetch logged tasks
+    # by stop_date instead. The Logbook holds both completed and canceled
+    # tasks, so query both statuses.
     delta = _parse_logbook_period(period)
     if delta is None:
         return _error_result(
@@ -398,9 +398,16 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
             return _error_result(f"Error: Invalid project UUID '{project_uuid}'")
 
     cutoff = datetime.now() - delta
+    # Narrow the query to the window in SQL, so only those rows are loaded
+    # (with their checklist items) instead of the whole Logbook. things-py
+    # compares whole days, in UTC or local time depending on its version, so
+    # ask for one day more and apply the exact cutoff below.
+    earliest = max(cutoff, datetime.min + timedelta(days=1)) - timedelta(days=1)
+    stop_date = f">={earliest.date().isoformat()}"
     logged = []
     for status in ('completed', 'canceled'):
-        logged.extend(things.tasks(status=status, include_items=True, project=project_uuid) or [])
+        logged.extend(things.tasks(status=status, include_items=True,
+                                   project=project_uuid, stop_date=stop_date) or [])
     in_window = []
     for todo in logged:
         stopped = _stop_datetime(todo)
