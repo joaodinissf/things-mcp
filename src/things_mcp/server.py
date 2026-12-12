@@ -514,11 +514,20 @@ _LOGBOOK_PERIOD_DAYS = {'d': 1, 'w': 7, 'm': 30, 'y': 365}
 
 
 def _parse_logbook_period(period: str):
-    """Return a timedelta for strings like '7d', '2w', '3m', '1y', or None."""
+    """Return a timedelta for strings like '7d', '2w', '3m', '1y', or None.
+
+    Also None for a period too long to subtract from the current date, so
+    callers report it as invalid instead of raising OverflowError.
+    """
     match = _LOGBOOK_PERIOD_RE.fullmatch(period.strip().lower())
     if not match:
         return None
-    return timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
+    try:
+        delta = timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
+        datetime.now() - delta
+    except OverflowError:
+        return None
+    return delta
 
 
 def _invalid_period_error(period, first_example):
