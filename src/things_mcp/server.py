@@ -380,6 +380,14 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
             "e.g. '7d', '2w', '3m', '1y'."
         )
 
+    # An empty string means "no project filter"; things-py would otherwise
+    # match it literally and return nothing.
+    project_uuid = project_uuid or None
+    if project_uuid:
+        project = things.get(project_uuid)
+        if not project or project.get('type') != 'project':
+            return _error_result(f"Error: Invalid project UUID '{project_uuid}'")
+
     cutoff = datetime.now() - delta
     logged = []
     for status in ('completed', 'canceled'):
