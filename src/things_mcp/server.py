@@ -16,7 +16,7 @@ from .formatters import (
     format_todo, format_project, format_area, format_tag, format_heading,
     format_repeating_template, lookup_cache,
 )
-from . import url_scheme
+from . import heading_shortcut, url_scheme
 
 logging.basicConfig(level=logging.INFO)
 
@@ -951,9 +951,10 @@ async def add_project(
 ) -> str:
     """Create a new project in Things
 
-    Headings can only be created this way: Things offers no way to add a
-    heading to an existing project. To give an existing project new headings,
-    create them here and have the user drag them into that project.
+    Pass 'headings' to create the project with headings. To add a heading to
+    a project that already exists, use add_heading (needs a one-time Shortcut
+    setup); without it, create the headings here and have the user drag them
+    into that project.
 
     Args:
         title: Title of the project
@@ -994,6 +995,107 @@ async def add_project(
     )
     url_scheme.execute_url(url)
     return f"Created new project: {title}" + _skipped_tags_note(tags)
+
+def _heading_snapshot(project_id, title):
+    """(heading UUIDs in the project, UUIDs of headings titled `title` anywhere)."""
+    in_project = {h['uuid'] for h in (things.tasks(type='heading', project=project_id) or [])}
+    titled = {h['uuid'] for h in (things.tasks(type='heading') or []) if h.get('title') == title}
+    return in_project, titled
+
+
+def _new_headings(project_id, title, before_in_project, before_titled):
+    """Headings titled `title` that appeared since the snapshot: (in project, elsewhere)."""
+    inside = [{"uuid": h['uuid'], "title": h['title']}
+              for h in (things.tasks(type='heading', project=project_id) or [])
+              if h['uuid'] not in before_in_project and h.get('title') == title]
+    inside_ids = {h['uuid'] for h in inside}
+    elsewhere = [{"uuid": h['uuid'], "title": h['title'], "project_uuid": h.get('project')}
+                 for h in (things.tasks(type='heading') or [])
+                 if h.get('title') == title and h['uuid'] not in before_titled
+                 and h['uuid'] not in inside_ids and h.get('project') != project_id]
+    return inside, elsewhere
+
+
+@mcp.tool(title="Create Heading", annotations=_annotations("Create Heading", CREATE))
+async def add_heading(project_id: str, title: str) -> str:
+    """Add a heading to an existing project in Things
+
+    Things offers this only as an Apple Shortcuts action, so this tool runs a
+    Shortcut that must be imported once (see docs/add_heading.md). It usually takes
+    several seconds, up to about a minute if macOS shows a permission prompt.
+    The result is JSON with 'status': 'created' only when the new heading was
+    read back from Things in that project. 'error' means nothing was sent to
+    Things or the Shortcut refused. 'unverified' means a heading may still
+    appear: do not retry automatically, check get_headings first.
+    'wrong_project' means it appeared somewhere else.
+
+    Args:
+        project_id: UUID of the existing project
+        title: Title of the new heading (one line; must not already exist in the
+            project). The project must be open (not completed, canceled or trashed).
+    """
+    def fail(message, status="error", **extra):
+        return json.dumps({"status": status, "message": message, **extra}, ensure_ascii=False)
+
+    title = (title or "").strip()
+    if not title or "\n" in title or "\r" in title:
+        return fail("The heading title must be a single non-empty line.")
+
+    project = things.get(project_id)
+    if not project or project.get('type') != 'project':
+        return fail(f"'{project_id}' is not the UUID of a project.")
+    if project.get('trashed'):
+        return fail(f"Project '{project_id}' is in the Trash.")
+    if project.get('status', 'incomplete') != 'incomplete':
+        return fail(f"Project '{project_id}' is {project.get('status')}; headings can only be "
+                    "added to (and verified in) open projects.")
+
+    before_in_project, before_titled = _heading_snapshot(project_id, title)
+    if before_in_project & before_titled:
+        return fail(f"The project already has a heading titled {title!r}.")
+
+    problem = await asyncio.to_thread(heading_shortcut.preflight_error)
+    if problem:
+        return fail(problem)
+
+    run = await asyncio.to_thread(heading_shortcut.run_create_heading, project_id, title)
+    output = run["output"] or ""
+    # Only the Shortcut's own "ERROR" output proves it stopped before creating
+    # anything. A non-zero exit or a timeout does not, so those keep polling.
+    refused = output.startswith("ERROR")
+
+    waited = 0.0
+    while True:
+        inside, elsewhere = _new_headings(project_id, title, before_in_project, before_titled)
+        if inside or elsewhere or refused or waited >= READ_BACK_TIMEOUT_S:
+            break
+        await asyncio.sleep(READ_BACK_INTERVAL_S)
+        waited += READ_BACK_INTERVAL_S
+
+    if len(inside) == 1:
+        result = {"status": "created", "project_uuid": project_id, "heading": inside[0]}
+        if elsewhere:
+            result["same_title_elsewhere"] = elsewhere
+        return json.dumps(result, ensure_ascii=False)
+    if len(inside) > 1:
+        return fail(f"{len(inside)} new headings with this title appeared; check Things.",
+                    status="unverified", headings=inside + elsewhere)
+    if elsewhere:
+        return fail("A heading with this title appeared outside the intended project; check Things.",
+                    status="wrong_project", headings=elsewhere)
+    if refused:
+        return fail(f"The Shortcut refused and created nothing: {output}")
+    recheck = "Do not retry automatically: check get_headings first, as it may still appear."
+    if run["timed_out"]:
+        return fail("The Shortcut did not finish in time (it may be waiting for a permission prompt "
+                    f"and can still complete once that is answered). {recheck}", status="unverified")
+    if run["exit"]:
+        detail = run["stderr"] or f"exit code {run['exit']}"
+        return fail(f"The Shortcut reported a failure ({detail}) and no heading was found. {recheck}",
+                    status="unverified")
+    return fail(f"The Shortcut finished but the heading is not visible in the project. {recheck}",
+                status="unverified")
+
 
 @mcp.tool(title="Edit To-Do", annotations=_annotations("Edit To-Do", EDIT))
 async def update_todo(

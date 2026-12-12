@@ -9,7 +9,7 @@ READ_ONLY = {
     "get_projects", "get_areas", "get_tags", "get_tagged_items", "get_tag_usage", "get_headings",
     "search_todos", "search_advanced", "get_recent",
 }
-CREATES = {"add_todo", "add_project", "add_area"}
+CREATES = {"add_todo", "add_project", "add_area", "add_heading"}
 EDITS = {"update_todo", "bulk_update_todos", "update_project", "update_area"}
 SHOWS = {"show_item", "search_items"}
 
