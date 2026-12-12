@@ -206,6 +206,23 @@ def _mock_logbook_tasks(mocker, completed=(), canceled=()):
     )
 
 
+def _logbook_window(days):
+    """The stop_date filter get_logbook passes to things-py for a period."""
+    earliest = datetime.now() - timedelta(days=days + 1)
+    return f">={earliest.date().isoformat()}"
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_limits_the_query_to_the_window(mocker):
+    """Only the window (plus a day of slack) is fetched, not the whole Logbook."""
+    mock_tasks = _mock_logbook_tasks(mocker)
+
+    await get_logbook(period='7d')
+
+    assert [c.kwargs.get('stop_date') for c in mock_tasks.call_args_list] == [
+        _logbook_window(7), _logbook_window(7)]
+
+
 def test_parse_logbook_period_accepts_dwmy():
     assert _parse_logbook_period('7d') == timedelta(days=7)
     assert _parse_logbook_period('2w') == timedelta(days=14)
@@ -678,10 +695,11 @@ async def test_get_logbook_passes_project_uuid_to_things_tasks(mocker):
     ])
 
     result = tool_text(await get_logbook(period='7d', project_uuid='project-uuid'))
+    window = _logbook_window(7)
 
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project='project-uuid'),
-        call(status='canceled', include_items=True, project='project-uuid'),
+        call(status='completed', include_items=True, project='project-uuid', stop_date=window),
+        call(status='canceled', include_items=True, project='project-uuid', stop_date=window),
     ]
     assert 'Kitchen reno task' in result
 
@@ -695,10 +713,11 @@ async def test_get_logbook_empty_project_uuid_means_no_filter(mocker):
     ])
 
     result = tool_text(await get_logbook(period='7d', project_uuid=''))
+    window = _logbook_window(7)
 
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project=None),
-        call(status='canceled', include_items=True, project=None),
+        call(status='completed', include_items=True, project=None, stop_date=window),
+        call(status='canceled', include_items=True, project=None, stop_date=window),
     ]
     assert 'Any task' in result
 
@@ -724,10 +743,11 @@ async def test_get_logbook_without_project_uuid_scans_all_projects(mocker):
     ])
 
     result = tool_text(await get_logbook(period='7d'))
+    window = _logbook_window(7)
 
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project=None),
-        call(status='canceled', include_items=True, project=None),
+        call(status='completed', include_items=True, project=None, stop_date=window),
+        call(status='canceled', include_items=True, project=None, stop_date=window),
     ]
     assert 'Any task' in result
 
