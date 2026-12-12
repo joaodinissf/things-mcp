@@ -58,6 +58,18 @@ async def test_get_headings_by_project(mocker):
 
 
 @pytest.mark.asyncio
+async def test_get_headings_empty_project_uuid_means_no_filter(mocker):
+    """An empty project_uuid behaves like an omitted one."""
+    mock_get = mocker.patch('things.get')
+    mock_tasks = mocker.patch('things.tasks', return_value=[])
+
+    await get_headings(project_uuid='')
+
+    mock_get.assert_not_called()
+    mock_tasks.assert_called_once_with(type='heading')
+
+
+@pytest.mark.asyncio
 async def test_get_headings_invalid_project(mocker):
     """Test getting headings with invalid project UUID."""
     mock_get = mocker.patch('things.get')
