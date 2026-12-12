@@ -27,6 +27,16 @@ async def test_get_todos_includes_checklist(mocker, mock_todo):
 
 
 @pytest.mark.asyncio
+async def test_get_todos_empty_project_uuid_means_no_filter(mocker, mock_todo):
+    """An empty project_uuid behaves like an omitted one, as in get_headings."""
+    mock_things_todos = mocker.patch('things.todos', return_value=[mock_todo])
+
+    await get_todos(project_uuid='')
+
+    mock_things_todos.assert_called_once_with(project=None, start=None, include_items=True)
+
+
+@pytest.mark.asyncio
 async def test_get_todos_returns_structured_content(mocker, mock_todo):
     """get_todos also exposes structured JSON (channel 2) for programmatic clients."""
     mocker.patch('things.todos', return_value=[mock_todo])
@@ -662,6 +672,7 @@ async def test_get_logbook_supports_offset(mocker):
 async def test_get_logbook_passes_project_uuid_to_things_tasks(mocker):
     """project_uuid narrows the completed-task scan at the things-py layer."""
     today = datetime.now().date().isoformat()
+    mocker.patch('things.get', return_value={'uuid': 'project-uuid', 'type': 'project'})
     mock_tasks = mocker.patch('things.tasks', return_value=[
         _completed('a', 'Kitchen reno task', today),
     ])
@@ -673,6 +684,35 @@ async def test_get_logbook_passes_project_uuid_to_things_tasks(mocker):
         call(status='canceled', include_items=True, project='project-uuid'),
     ]
     assert 'Kitchen reno task' in result
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_empty_project_uuid_means_no_filter(mocker):
+    """An empty project_uuid behaves like an omitted one, as in get_headings."""
+    today = datetime.now().date().isoformat()
+    mock_tasks = mocker.patch('things.tasks', return_value=[
+        _completed('a', 'Any task', today),
+    ])
+
+    result = tool_text(await get_logbook(period='7d', project_uuid=''))
+
+    assert mock_tasks.call_args_list == [
+        call(status='completed', include_items=True, project=None),
+        call(status='canceled', include_items=True, project=None),
+    ]
+    assert 'Any task' in result
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_rejects_invalid_project_uuid(mocker):
+    """A wrong or non-project UUID is an error, not an empty logbook."""
+    mock_tasks = mocker.patch('things.tasks', return_value=[])
+
+    for found in (None, {'uuid': 'area-uuid', 'type': 'area'}):
+        mocker.patch('things.get', return_value=found)
+        result = await get_logbook(period='7d', project_uuid='area-uuid')
+        assert "Invalid project UUID" in tool_text(result)
+    mock_tasks.assert_not_called()
 
 
 @pytest.mark.asyncio

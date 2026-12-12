@@ -380,6 +380,14 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
             "e.g. '7d', '2w', '3m', '1y'."
         )
 
+    # Same rule as get_todos and get_headings: no project_uuid (or an empty
+    # one) means no filter; anything else must be a project.
+    project_uuid = project_uuid or None
+    if project_uuid:
+        project = things.get(project_uuid)
+        if not project or project.get('type') != 'project':
+            return _error_result(f"Error: Invalid project UUID '{project_uuid}'")
+
     cutoff = datetime.now() - delta
     logged = []
     for status in ('completed', 'canceled'):
@@ -426,6 +434,9 @@ async def get_todos(project_uuid: str = None, include_items: bool = True,
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
+    # Same rule as get_headings and get_logbook: no project_uuid (or an empty
+    # one) means no filter; anything else must be a project.
+    project_uuid = project_uuid or None
     if project_uuid:
         project = things.get(project_uuid)
         if not project or project.get('type') != 'project':
