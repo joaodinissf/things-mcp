@@ -799,6 +799,20 @@ async def test_get_recent_uses_rolling_window_in_local_time(mocker):
 
 
 @pytest.mark.asyncio
+async def test_period_too_long_is_reported_as_invalid(mocker):
+    """A period reaching before year 1 is an error result, not an OverflowError."""
+    mock_last = mocker.patch('things.last', return_value=[])
+    mock_tasks = mocker.patch('things.tasks', return_value=[])
+
+    for period in ('9999y', '99999999999999d'):
+        assert _parse_logbook_period(period) is None
+        assert "Invalid period" in tool_text(await get_recent(period=period))
+        assert "Invalid period" in tool_text(await get_logbook(period=period))
+    mock_last.assert_not_called()
+    mock_tasks.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_get_recent_accepts_months(mocker):
     """'2m' is advertised in the docstring; things.last() itself rejects it."""
     mock_last = mocker.patch('things.last', return_value=[])
