@@ -1,5 +1,22 @@
 # Things MCP Server
 
+> [!IMPORTANT]
+> **This fork is archived and no longer maintained (December 2026). Use the [official Things MCP server](https://culturedcode.com/things/help/mcp/) instead.**
+>
+> Why:
+>
+> - Things 3.26 includes an official MCP server, currently in beta. It covers what this fork was made for, including adding headings to existing projects, and adds repeating to-dos, reordering and dry runs.
+> - This server reads the Things database directly. The official server's own instructions advise against that, even for reading.
+> - The maintainer of the original project, [hald/things-mcp](https://github.com/hald/things-mcp), [also recommends the official server](https://github.com/hald/things-mcp/issues/10#issuecomment-7973898465).
+>
+> To set it up in Claude Code (needs Things 3.26 or later on the Mac):
+>
+> ```bash
+> claude mcp add things -- /Applications/Things3.app/Contents/MacOS/thingscli mcp
+> ```
+>
+> This fork's own changes are on the [`jdf` branch](https://github.com/joaodinissf/things-mcp/tree/jdf), last release `v0.8.2-jdf.4`. Thanks to hald and the contributors for the original server.
+
 This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server lets you use ChatGPT, Codex, Claude Desktop, and other MCP clients to interact with your task management data in [Things 3](https://culturedcode.com/things) from Cultured Code. You can ask your assistant to create tasks, analyze projects, help manage priorities, and more.
 
 This server leverages the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/). 
