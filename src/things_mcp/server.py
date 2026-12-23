@@ -1,4 +1,6 @@
 from typing import List
+import asyncio
+from collections import Counter
 import json
 import logging
 import os
@@ -8,7 +10,7 @@ import things
 from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
 from .formatters import format_todo, format_project, format_area, format_tag, format_heading
-from . import url_scheme
+from . import heading_shortcut, url_scheme
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -18,6 +20,53 @@ logger = logging.getLogger(__name__)
 TRANSPORT = os.environ.get("THINGS_MCP_TRANSPORT", "stdio")  # "stdio" or "http"
 HTTP_HOST = os.environ.get("THINGS_MCP_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("THINGS_MCP_PORT", "8000"))
+
+# Cap on bulk_update_todos, so one call cannot rewrite a whole list.
+BULK_UPDATE_MAX_IDS = 100
+
+# How long to wait for Things to show a project created through the URL scheme.
+READ_BACK_TIMEOUT_S = 10.0
+READ_BACK_INTERVAL_S = 0.5
+
+
+def _project_uuids_titled(title):
+    return {p['uuid'] for p in (things.projects() or []) if p.get('title') == title}
+
+
+async def _read_back_new_project(title, existing_uuids, headings):
+    """Find the project the URL scheme just created and report its headings.
+
+    Things accepts URL-scheme writes without reporting errors and silently
+    ignores what it does not support, so success is only claimed after the
+    project and every requested heading are found in the database.
+    """
+    waited = 0.0
+    while True:
+        new = _project_uuids_titled(title) - existing_uuids
+        if len(new) == 1:
+            project_uuid = new.pop()
+            found = things.tasks(type='heading', project=project_uuid) or []
+            if len(found) >= len(headings) or waited >= READ_BACK_TIMEOUT_S:
+                break
+        elif waited >= READ_BACK_TIMEOUT_S:
+            return {"status": "unverified",
+                    "message": (f"Sent, but found {len(new)} new projects titled {title!r} after "
+                                f"{READ_BACK_TIMEOUT_S:g}s. The project may still appear: check "
+                                "Things before retrying, or a retry can create a duplicate.")}
+        await asyncio.sleep(READ_BACK_INTERVAL_S)
+        waited += READ_BACK_INTERVAL_S
+
+    created = [{"uuid": h['uuid'], "title": h['title']} for h in found]
+    # Match by count, not by title set: headings may repeat a title.
+    unmatched = Counter(c['title'] for c in created)
+    missing = []
+    for h in headings:
+        if unmatched[h] > 0:
+            unmatched[h] -= 1
+        else:
+            missing.append(h)
+    return {"status": "created" if not missing else "incomplete",
+            "project_uuid": project_uuid, "headings": created, "missing_headings": missing}
 
 # Initialize FastMCP server
 mcp = FastMCP("Things")
@@ -280,11 +329,20 @@ _LOGBOOK_PERIOD_DAYS = {'d': 1, 'w': 7, 'm': 30, 'y': 365}
 
 
 def _parse_logbook_period(period: str):
-    """Return a timedelta for strings like '7d', '2w', '3m', '1y', or None."""
+    """Return a timedelta for strings like '7d', '2w', '3m', '1y', or None.
+
+    Also None for a period too long to subtract from the current date, so
+    callers report it as invalid instead of raising OverflowError.
+    """
     match = _LOGBOOK_PERIOD_RE.fullmatch(period.strip().lower())
     if not match:
         return None
-    return timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
+    try:
+        delta = timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
+        datetime.now() - delta
+    except OverflowError:
+        return None
+    return delta
 
 
 def _item_datetime(todo, key):
@@ -321,9 +379,9 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
         return _error_result(err)
     # things.last(period, status='completed') filters on creationDate, not
     # stopDate — so tasks created before the window but completed inside it
-    # are invisible (which is most tasks in real use). Fetch all logged
-    # tasks and filter on stop_date in Python. The Logbook holds both
-    # completed and canceled tasks, so query both statuses.
+    # are invisible (which is most tasks in real use). Fetch logged tasks
+    # by stop_date instead. The Logbook holds both completed and canceled
+    # tasks, so query both statuses.
     delta = _parse_logbook_period(period)
     if delta is None:
         return _error_result(
@@ -331,10 +389,25 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
             "e.g. '7d', '2w', '3m', '1y'."
         )
 
+    # Same rule as get_todos and get_headings: no project_uuid (or an empty
+    # one) means no filter; anything else must be a project.
+    project_uuid = project_uuid or None
+    if project_uuid:
+        project = things.get(project_uuid)
+        if not project or project.get('type') != 'project':
+            return _error_result(f"Error: Invalid project UUID '{project_uuid}'")
+
     cutoff = datetime.now() - delta
+    # Narrow the query to the window in SQL, so only those rows are loaded
+    # (with their checklist items) instead of the whole Logbook. things-py
+    # compares whole days, in UTC or local time depending on its version, so
+    # ask for one day more and apply the exact cutoff below.
+    earliest = max(cutoff, datetime.min + timedelta(days=1)) - timedelta(days=1)
+    stop_date = f">={earliest.date().isoformat()}"
     logged = []
     for status in ('completed', 'canceled'):
-        logged.extend(things.tasks(status=status, include_items=True, project=project_uuid) or [])
+        logged.extend(things.tasks(status=status, include_items=True,
+                                   project=project_uuid, stop_date=stop_date) or [])
     in_window = []
     for todo in logged:
         stopped = _stop_datetime(todo)
@@ -377,6 +450,9 @@ async def get_todos(project_uuid: str = None, include_items: bool = True,
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
+    # Same rule as get_headings and get_logbook: no project_uuid (or an empty
+    # one) means no filter; anything else must be a project.
+    project_uuid = project_uuid or None
     if project_uuid:
         project = things.get(project_uuid)
         if not project or project.get('type') != 'project':
@@ -708,9 +784,15 @@ async def add_project(
     tags: List[str] = None,
     area_id: str = None,
     area_title: str = None,
-    todos: List[str] = None
+    todos: List[str] = None,
+    headings: List[str] = None,
 ) -> str:
     """Create a new project in Things
+
+    Pass 'headings' to create the project with headings. To add a heading to
+    a project that already exists, use add_heading (needs a one-time Shortcut
+    setup); without it, create the headings here and have the user drag them
+    into that project.
 
     Args:
         title: Title of the project
@@ -721,8 +803,20 @@ async def add_project(
         tags: Tags to apply to the project
         area_id: ID of area to add to
         area_title: Title of area to add to
-        todos: Initial todos to create in the project
+        todos: Initial todos to create in the project (above any headings)
+        headings: Heading titles to create, in order. The result lists the
+            created project and heading UUIDs, read back from Things.
     """
+    if headings:
+        existing = _project_uuids_titled(title)
+        url = url_scheme.add_project_with_headings(
+            title=title, headings=headings, notes=notes, when=when,
+            deadline=deadline, tags=tags, area_id=area_id,
+            area_title=area_title, todos=todos,
+        )
+        url_scheme.execute_url(url)
+        return json.dumps(await _read_back_new_project(title, existing, headings))
+
     url = url_scheme.add_project(
         title=title,
         notes=notes,
@@ -735,6 +829,107 @@ async def add_project(
     )
     url_scheme.execute_url(url)
     return f"Created new project: {title}"
+
+def _heading_snapshot(project_id, title):
+    """(heading UUIDs in the project, UUIDs of headings titled `title` anywhere)."""
+    in_project = {h['uuid'] for h in (things.tasks(type='heading', project=project_id) or [])}
+    titled = {h['uuid'] for h in (things.tasks(type='heading') or []) if h.get('title') == title}
+    return in_project, titled
+
+
+def _new_headings(project_id, title, before_in_project, before_titled):
+    """Headings titled `title` that appeared since the snapshot: (in project, elsewhere)."""
+    inside = [{"uuid": h['uuid'], "title": h['title']}
+              for h in (things.tasks(type='heading', project=project_id) or [])
+              if h['uuid'] not in before_in_project and h.get('title') == title]
+    inside_ids = {h['uuid'] for h in inside}
+    elsewhere = [{"uuid": h['uuid'], "title": h['title'], "project_uuid": h.get('project')}
+                 for h in (things.tasks(type='heading') or [])
+                 if h.get('title') == title and h['uuid'] not in before_titled
+                 and h['uuid'] not in inside_ids and h.get('project') != project_id]
+    return inside, elsewhere
+
+
+@mcp.tool
+async def add_heading(project_id: str, title: str) -> str:
+    """Add a heading to an existing project in Things
+
+    Things offers this only as an Apple Shortcuts action, so this tool runs a
+    Shortcut that must be imported once (see docs/add_heading.md). It usually takes
+    several seconds, up to about a minute if macOS shows a permission prompt.
+    The result is JSON with 'status': 'created' only when the new heading was
+    read back from Things in that project. 'error' means nothing was sent to
+    Things or the Shortcut refused. 'unverified' means a heading may still
+    appear: do not retry automatically, check get_headings first.
+    'wrong_project' means it appeared somewhere else.
+
+    Args:
+        project_id: UUID of the existing project
+        title: Title of the new heading (one line; must not already exist in the
+            project). The project must be open (not completed, canceled or trashed).
+    """
+    def fail(message, status="error", **extra):
+        return json.dumps({"status": status, "message": message, **extra}, ensure_ascii=False)
+
+    title = (title or "").strip()
+    if not title or "\n" in title or "\r" in title:
+        return fail("The heading title must be a single non-empty line.")
+
+    project = things.get(project_id)
+    if not project or project.get('type') != 'project':
+        return fail(f"'{project_id}' is not the UUID of a project.")
+    if project.get('trashed'):
+        return fail(f"Project '{project_id}' is in the Trash.")
+    if project.get('status', 'incomplete') != 'incomplete':
+        return fail(f"Project '{project_id}' is {project.get('status')}; headings can only be "
+                    "added to (and verified in) open projects.")
+
+    before_in_project, before_titled = _heading_snapshot(project_id, title)
+    if before_in_project & before_titled:
+        return fail(f"The project already has a heading titled {title!r}.")
+
+    problem = await asyncio.to_thread(heading_shortcut.preflight_error)
+    if problem:
+        return fail(problem)
+
+    run = await asyncio.to_thread(heading_shortcut.run_create_heading, project_id, title)
+    output = run["output"] or ""
+    # Only the Shortcut's own "ERROR" output proves it stopped before creating
+    # anything. A non-zero exit or a timeout does not, so those keep polling.
+    refused = output.startswith("ERROR")
+
+    waited = 0.0
+    while True:
+        inside, elsewhere = _new_headings(project_id, title, before_in_project, before_titled)
+        if inside or elsewhere or refused or waited >= READ_BACK_TIMEOUT_S:
+            break
+        await asyncio.sleep(READ_BACK_INTERVAL_S)
+        waited += READ_BACK_INTERVAL_S
+
+    if len(inside) == 1:
+        result = {"status": "created", "project_uuid": project_id, "heading": inside[0]}
+        if elsewhere:
+            result["same_title_elsewhere"] = elsewhere
+        return json.dumps(result, ensure_ascii=False)
+    if len(inside) > 1:
+        return fail(f"{len(inside)} new headings with this title appeared; check Things.",
+                    status="unverified", headings=inside + elsewhere)
+    if elsewhere:
+        return fail("A heading with this title appeared outside the intended project; check Things.",
+                    status="wrong_project", headings=elsewhere)
+    if refused:
+        return fail(f"The Shortcut refused and created nothing: {output}")
+    recheck = "Do not retry automatically: check get_headings first, as it may still appear."
+    if run["timed_out"]:
+        return fail("The Shortcut did not finish in time (it may be waiting for a permission prompt "
+                    f"and can still complete once that is answered). {recheck}", status="unverified")
+    if run["exit"]:
+        detail = run["stderr"] or f"exit code {run['exit']}"
+        return fail(f"The Shortcut reported a failure ({detail}) and no heading was found. {recheck}",
+                    status="unverified")
+    return fail(f"The Shortcut finished but the heading is not visible in the project. {recheck}",
+                status="unverified")
+
 
 @mcp.tool
 async def update_todo(
@@ -811,17 +1006,18 @@ async def bulk_update_todos(
     heading_id: str = None,
     completed: bool = None,
     canceled: bool = None,
+    confirm: bool = False,
 ) -> str:
     """Apply the same change to many to-dos in a single Things round-trip.
 
     Use for weekly-review style operations — e.g. "move every grocery item
-    in my inbox to Shopping List", "tag this batch with 'next-quarter'",
-    "complete all of these". One URL invocation replaces N sequential
-    update_todo calls, which makes 20-task moves feel instant instead of
-    taking minutes.
+    in my inbox to Shopping List", "tag this batch with 'next-quarter'".
+    One URL invocation replaces N sequential update_todo calls.
 
     All non-None parameters apply to every id in 'ids'. For per-item
-    changes use update_todo individually.
+    changes use update_todo individually. At most 100 ids per call.
+    Completing or canceling requires confirm=True, and only after the user
+    has approved that exact list of items.
 
     Args:
         ids: UUIDs of todos to update
@@ -835,9 +1031,19 @@ async def bulk_update_todos(
         heading_id: Move all under this heading UUID (takes precedence over heading)
         completed: Mark all completed
         canceled: Mark all canceled
+        confirm: Required (True) when completed or canceled is set
     """
     if not ids:
         return "No items to update"
+    if len(ids) > BULK_UPDATE_MAX_IDS:
+        return f"Too many ids ({len(ids)}); at most {BULK_UPDATE_MAX_IDS} per call."
+    if completed is not None and canceled is not None:
+        return "Pass completed or canceled, not both."
+    if (completed is not None or canceled is not None) and not confirm:
+        return (
+            "Completing or canceling in bulk requires confirm=True, "
+            "after the user has approved this exact list of items."
+        )
 
     attributes: dict = {}
     if list_id is not None:

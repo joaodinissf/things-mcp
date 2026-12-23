@@ -7,8 +7,9 @@ from tests._helpers import tool_text
 from things_mcp.server import (
     get_todos, get_today, get_inbox, search_todos, search_advanced,
     get_logbook, _parse_logbook_period, _today_fallback, get_tag_usage, get_recent,
-    bulk_update_todos,
+    bulk_update_todos, add_project,
 )
+import things_mcp.server as server_module
 
 
 @pytest.mark.asyncio
@@ -22,6 +23,16 @@ async def test_get_todos_includes_checklist(mocker, mock_todo):
     text = result.content[0].text
     assert "Checklist:" in text
     assert "First item" in text
+    mock_things_todos.assert_called_once_with(project=None, start=None, include_items=True)
+
+
+@pytest.mark.asyncio
+async def test_get_todos_empty_project_uuid_means_no_filter(mocker, mock_todo):
+    """An empty project_uuid behaves like an omitted one, as in get_headings."""
+    mock_things_todos = mocker.patch('things.todos', return_value=[mock_todo])
+
+    await get_todos(project_uuid='')
+
     mock_things_todos.assert_called_once_with(project=None, start=None, include_items=True)
 
 
@@ -193,6 +204,23 @@ def _mock_logbook_tasks(mocker, completed=(), canceled=()):
         'things.tasks',
         side_effect=lambda status=None, **kw: list(by_status.get(status, [])),
     )
+
+
+def _logbook_window(days):
+    """The stop_date filter get_logbook passes to things-py for a period."""
+    earliest = datetime.now() - timedelta(days=days + 1)
+    return f">={earliest.date().isoformat()}"
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_limits_the_query_to_the_window(mocker):
+    """Only the window (plus a day of slack) is fetched, not the whole Logbook."""
+    mock_tasks = _mock_logbook_tasks(mocker)
+
+    await get_logbook(period='7d')
+
+    assert [c.kwargs.get('stop_date') for c in mock_tasks.call_args_list] == [
+        _logbook_window(7), _logbook_window(7)]
 
 
 def test_parse_logbook_period_accepts_dwmy():
@@ -453,13 +481,125 @@ async def test_bulk_update_todos_complete_and_tag(mocker):
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
     await bulk_update_todos(
-        ids=["u1", "u2"], completed=True, add_tags=["reviewed"]
+        ids=["u1", "u2"], completed=True, add_tags=["reviewed"], confirm=True
     )
 
     payload = _captured_json_payload(mock_exec)
     for p in payload:
         assert p["attributes"]["completed"] is True
         assert p["attributes"]["add-tags"] == ["reviewed"]
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_complete_requires_confirm(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    for flag in ({"completed": True}, {"canceled": True}):
+        result = await bulk_update_todos(ids=["u1"], **flag)
+        assert "confirm=True" in result
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_rejects_completed_and_canceled(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    # Any pairing is rejected, including True/False: Things would apply both
+    # flags, and canceled=False reopens the items.
+    for completed, canceled in ((True, True), (True, False), (False, True), (False, False)):
+        result = await bulk_update_todos(
+            ids=["u1"], completed=completed, canceled=canceled, confirm=True)
+        assert "not both" in result
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_caps_ids(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await bulk_update_todos(ids=[f"u{i}" for i in range(101)], list="Shopping")
+
+    assert "at most 100" in result
+    mock_exec.assert_not_called()
+
+
+# --- add_project with headings (fix 3) ----------------------------------------
+
+def _decode_json_command(url):
+    query = urllib.parse.urlparse(url).query
+    return json.loads(urllib.parse.parse_qs(query)['data'][0])
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_reads_back(mocker):
+    old = {'uuid': 'old', 'title': 'Plan'}
+    new = {'uuid': 'new', 'title': 'Plan'}
+    mocker.patch('things.projects', side_effect=[[old], [old, new]])
+    mocker.patch('things.tasks', return_value=[
+        {'uuid': 'h1', 'title': 'A'}, {'uuid': 'h2', 'title': 'B'}])
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A', 'B'], todos=['first'], area_id='area'))
+
+    assert result == {'status': 'created', 'project_uuid': 'new',
+                      'headings': [{'uuid': 'h1', 'title': 'A'}, {'uuid': 'h2', 'title': 'B'}],
+                      'missing_headings': []}
+    payload = _decode_json_command(mock_exec.call_args[0][0])
+    assert payload[0]['type'] == 'project'
+    assert payload[0]['attributes']['area-id'] == 'area'
+    assert [(i['type'], i['attributes']['title']) for i in payload[0]['attributes']['items']] == [
+        ('to-do', 'first'), ('heading', 'A'), ('heading', 'B')]
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_reports_missing(mocker):
+    mocker.patch.object(server_module, 'READ_BACK_TIMEOUT_S', 0.0)
+    mocker.patch('things.projects', side_effect=[[], [{'uuid': 'new', 'title': 'Plan'}]])
+    mocker.patch('things.tasks', return_value=[{'uuid': 'h1', 'title': 'A'}])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A', 'B']))
+
+    assert result['status'] == 'incomplete'
+    assert result['missing_headings'] == ['B']
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_unverified_when_not_found(mocker):
+    mocker.patch.object(server_module, 'READ_BACK_TIMEOUT_S', 0.0)
+    mocker.patch('things.projects', return_value=[])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['A']))
+
+    assert result['status'] == 'unverified'
+    assert 'before retrying' in result['message']
+
+
+@pytest.mark.asyncio
+async def test_add_project_with_headings_counts_duplicate_titles(mocker):
+    mocker.patch.object(server_module, 'READ_BACK_TIMEOUT_S', 0.0)
+    mocker.patch('things.projects', side_effect=[[], [{'uuid': 'new', 'title': 'Plan'}]])
+    mocker.patch('things.tasks', return_value=[{'uuid': 'h1', 'title': 'Notes'}])
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = json.loads(await add_project(title='Plan', headings=['Notes', 'Notes']))
+
+    assert result['status'] == 'incomplete'
+    assert result['missing_headings'] == ['Notes']
+
+
+@pytest.mark.asyncio
+async def test_add_project_without_headings_uses_add_project_url(mocker):
+    mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await add_project(title='Plan', todos=['a'])
+
+    assert mock_exec.call_args[0][0].startswith('things:///add-project?')
+    assert result == 'Created new project: Plan'
 
 
 # --- pagination: limit / offset across read tools (#41) -----------------------
@@ -549,17 +689,49 @@ async def test_get_logbook_supports_offset(mocker):
 async def test_get_logbook_passes_project_uuid_to_things_tasks(mocker):
     """project_uuid narrows the completed-task scan at the things-py layer."""
     today = datetime.now().date().isoformat()
+    mocker.patch('things.get', return_value={'uuid': 'project-uuid', 'type': 'project'})
     mock_tasks = mocker.patch('things.tasks', return_value=[
         _completed('a', 'Kitchen reno task', today),
     ])
 
     result = tool_text(await get_logbook(period='7d', project_uuid='project-uuid'))
+    window = _logbook_window(7)
 
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project='project-uuid'),
-        call(status='canceled', include_items=True, project='project-uuid'),
+        call(status='completed', include_items=True, project='project-uuid', stop_date=window),
+        call(status='canceled', include_items=True, project='project-uuid', stop_date=window),
     ]
     assert 'Kitchen reno task' in result
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_empty_project_uuid_means_no_filter(mocker):
+    """An empty project_uuid behaves like an omitted one, as in get_headings."""
+    today = datetime.now().date().isoformat()
+    mock_tasks = mocker.patch('things.tasks', return_value=[
+        _completed('a', 'Any task', today),
+    ])
+
+    result = tool_text(await get_logbook(period='7d', project_uuid=''))
+    window = _logbook_window(7)
+
+    assert mock_tasks.call_args_list == [
+        call(status='completed', include_items=True, project=None, stop_date=window),
+        call(status='canceled', include_items=True, project=None, stop_date=window),
+    ]
+    assert 'Any task' in result
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_rejects_invalid_project_uuid(mocker):
+    """A wrong or non-project UUID is an error, not an empty logbook."""
+    mock_tasks = mocker.patch('things.tasks', return_value=[])
+
+    for found in (None, {'uuid': 'area-uuid', 'type': 'area'}):
+        mocker.patch('things.get', return_value=found)
+        result = await get_logbook(period='7d', project_uuid='area-uuid')
+        assert "Invalid project UUID" in tool_text(result)
+    mock_tasks.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -571,10 +743,11 @@ async def test_get_logbook_without_project_uuid_scans_all_projects(mocker):
     ])
 
     result = tool_text(await get_logbook(period='7d'))
+    window = _logbook_window(7)
 
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project=None),
-        call(status='canceled', include_items=True, project=None),
+        call(status='completed', include_items=True, project=None, stop_date=window),
+        call(status='canceled', include_items=True, project=None, stop_date=window),
     ]
     assert 'Any task' in result
 
@@ -653,6 +826,20 @@ async def test_get_recent_uses_rolling_window_in_local_time(mocker):
     assert 'Created 18h ago' in text
     assert 'Created 30h ago' not in text
     assert result.structured_content['total'] == 2
+
+
+@pytest.mark.asyncio
+async def test_period_too_long_is_reported_as_invalid(mocker):
+    """A period reaching before year 1 is an error result, not an OverflowError."""
+    mock_last = mocker.patch('things.last', return_value=[])
+    mock_tasks = mocker.patch('things.tasks', return_value=[])
+
+    for period in ('9999y', '99999999999999d'):
+        assert _parse_logbook_period(period) is None
+        assert "Invalid period" in tool_text(await get_recent(period=period))
+        assert "Invalid period" in tool_text(await get_logbook(period=period))
+    mock_last.assert_not_called()
+    mock_tasks.assert_not_called()
 
 
 @pytest.mark.asyncio

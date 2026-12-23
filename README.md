@@ -15,7 +15,7 @@
 > claude mcp add things -- /Applications/Things3.app/Contents/MacOS/thingscli mcp
 > ```
 >
-> This fork's own changes are on the [`jdf` branch](https://github.com/joaodinissf/things-mcp/tree/jdf), last release `v0.8.2-jdf.4`. Thanks to hald and the contributors for the original server.
+> This fork's own changes are merged into `master`; the last release is `v0.8.2-jdf.4`. Thanks to hald and the contributors for the original server.
 
 This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server lets you use ChatGPT, Codex, Claude Desktop, and other MCP clients to interact with your task management data in [Things 3](https://culturedcode.com/things) from Cultured Code. You can ask your assistant to create tasks, analyze projects, help manage priorities, and more.
 

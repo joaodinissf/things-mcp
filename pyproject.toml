@@ -3,7 +3,7 @@ name = "things-mcp"
 version = "0.8.2"
 description = "Things app Model Context Protocol (MCP) server"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 license = "MIT"
 keywords = ["things", "mcp", "model-context-protocol", "task-management", "macos"]
 classifiers = [
@@ -13,14 +13,13 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Office/Business :: Scheduling",
 ]
 dependencies = [
-    "httpx>=0.28.1",
-    "fastmcp>=3.0.0,<4",
-    "things-py>=0.0.15",
+    "httpx==0.28.1",
+    "fastmcp==3.4.0",
+    "things-py==1.0.0",
 ]
 
 [project.optional-dependencies]
@@ -51,3 +50,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
+
+[tool.uv]
+# Only resolve releases at least 3 days old.
+exclude-newer = "3 days"
