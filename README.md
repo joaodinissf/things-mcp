@@ -1,9 +1,21 @@
 # Things MCP Server
 
 > [!IMPORTANT]
-> **Things now has an official MCP server.** Cultured Code [announced it](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/) as a public beta with Things 3.26. If you're setting up MCP for Things today, start there: [setup instructions](https://culturedcode.com/things/help/mcp/). If you switch, remove this server from your AI app so it doesn't see two sets of Things tools.
+> **This fork is archived and no longer maintained (December 2026). Use the [official Things MCP server](https://culturedcode.com/things/help/mcp/) instead.**
 >
-> Version 0.9.0 is planned as the last feature release of this project. It still works, and you can keep using it while the official server is in beta. Thank you to everyone who contributed, reported issues, and used it over the last two years. 🫡
+> Why:
+>
+> - Things 3.26 includes an official MCP server, currently in beta. It covers what this fork was made for, including adding headings to existing projects, and adds repeating to-dos, reordering and dry runs.
+> - This server reads the Things database directly. The official server's own instructions advise against that, even for reading.
+> - The maintainer of the original project, [hald/things-mcp](https://github.com/hald/things-mcp), [also recommends the official server](https://github.com/hald/things-mcp/issues/10#issuecomment-7973898465).
+>
+> To set it up in Claude Code (needs Things 3.26 or later on the Mac):
+>
+> ```bash
+> claude mcp add things -- /Applications/Things3.app/Contents/MacOS/thingscli mcp
+> ```
+>
+> `master` is the original project's v0.9.0 with this fork's changes on top, tagged `v0.9.0-jdf.1`. It passes the tests but was never used in practice; the last version in use was `v0.8.2-jdf.4`. Thanks to hald and the contributors for the original server.
 
 This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server lets you use ChatGPT, Codex, Claude Desktop, and other MCP clients to interact with your task management data in [Things 3](https://culturedcode.com/things) from Cultured Code. You can ask your assistant to create tasks, analyze projects, help manage priorities, and more.
 
